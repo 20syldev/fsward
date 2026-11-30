@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["common", "daemon"]
+# The kernel program targets bpfel-unknown-none and needs nightly: it is its own workspace.
+exclude = ["ebpf"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+authors = ["Sylvain L."]
+repository = "https://github.com/20syldev/fsward"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
