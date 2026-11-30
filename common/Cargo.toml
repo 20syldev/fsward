@@ -1,0 +1,17 @@
+[package]
+name = "fsward-common"
+description = "Types shared by the fsward kernel program and the fsward daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Enabled by the daemon: implements aya::Pod on the shared types.
+user = ["dep:aya"]
+
+[dependencies]
+aya = { version = "0.16", optional = true }
