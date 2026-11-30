@@ -1,0 +1,31 @@
+[package]
+name = "fsward-ebpf"
+description = "Kernel half of fsward: counts deletions per user and pauses the process that crosses the threshold."
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR GPL-2.0-only"
+authors = ["Sylvain L."]
+repository = "https://github.com/20syldev/fsward"
+publish = false
+
+[dependencies]
+aya-ebpf = "0.3"
+fsward-common = { path = "../common" }
+
+[[bin]]
+name = "fsward-ebpf"
+path = "src/main.rs"
+
+[profile.dev]
+opt-level = 3
+debug = false
+panic = "abort"
+overflow-checks = false
+
+[profile.release]
+lto = true
+panic = "abort"
+codegen-units = 1
+
+# Not part of the root workspace: this crate targets bpfel-unknown-none and needs nightly.
+[workspace]
