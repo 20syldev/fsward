@@ -1,0 +1,148 @@
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::process::Stdio;
+
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+use crate::i18n::Lang;
+use crate::proc::Member;
+use crate::state::Decision;
+
+/// A notification on screen, closed when this value is dropped.
+///
+/// The task that waits for the answer owns it, so the notification goes away when the pause ends
+/// by another way (a command, the timeout, the paused processes exiting).
+struct Bubble {
+    uid: u32,
+    gid: u32,
+    id: u32,
+}
+
+impl Drop for Bubble {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("setpriv")
+            .args(session(self.uid, self.gid))
+            .args([
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.Notifications",
+                "--object-path",
+                "/org/freedesktop/Notifications",
+                "--method",
+                "org.freedesktop.Notifications.CloseNotification",
+            ])
+            .arg(self.id.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Shows a desktop notification with a Resume and a Kill button to the user who owns the paused
+/// processes, and returns the button that was pressed.
+///
+/// The daemon runs as root, so `notify-send` is started through `setpriv` as that user, on that
+/// user's session bus. Returns nothing when there is no session bus, when `notify-send` fails or
+/// when the notification is closed without a choice. If the buttons are not supported, a plain
+/// notification is shown instead. The notification is closed when the returned future is dropped.
+pub async fn ask(uid: u32, gid: u32, lang: Lang, title: String, body: String) -> Option<Decision> {
+    if !fs::exists(format!("/run/user/{uid}/bus")).unwrap_or(false) {
+        return None;
+    }
+    let mut child = command(uid, gid)
+        .args(["--urgency=critical", "--icon=dialog-warning"])
+        .arg(format!("--action=resume={}", lang.resume_button()))
+        .arg(format!("--action=kill={}", lang.kill_button()))
+        .arg(&title)
+        .arg(&body)
+        .spawn()
+        .ok()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+
+    let id = lines.next_line().await.ok().flatten();
+    let _bubble = id
+        .and_then(|id| id.trim().parse().ok())
+        .map(|id| Bubble { uid, gid, id });
+    let answer = lines.next_line().await.ok().flatten();
+
+    if !child.wait().await.ok()?.success() {
+        let _ = command(uid, gid)
+            .args(["--urgency=critical", "--icon=dialog-warning"])
+            .arg(&title)
+            .arg(&body)
+            .output()
+            .await;
+        return None;
+    }
+    match answer.as_deref().map(str::trim) {
+        Some("resume") => Some(Decision::Resume),
+        Some("kill") => Some(Decision::Kill),
+        _ => None,
+    }
+}
+
+/// Returns the `setpriv` arguments that run what follows as a user, on that user's session bus.
+fn session(uid: u32, gid: u32) -> Vec<String> {
+    vec![
+        format!("--reuid={uid}"),
+        format!("--regid={gid}"),
+        "--clear-groups".to_owned(),
+        "env".to_owned(),
+        format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"),
+        format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
+    ]
+}
+
+/// Builds the `notify-send` command that runs as a user on that user's session bus.
+///
+/// `stdbuf` makes it print the notification id as soon as it is shown, not when it exits. The
+/// child dies with the task, so an answer given elsewhere stops it.
+fn command(uid: u32, gid: u32) -> Command {
+    let mut command = Command::new("setpriv");
+    command
+        .args(session(uid, gid))
+        .args([
+            "stdbuf",
+            "-oL",
+            "notify-send",
+            "--app-name=fsward",
+            "--wait",
+            "--print-id",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+/// Writes a message on the terminals that the paused processes are attached to.
+///
+/// Only pseudo terminals are written to, without blocking, and each one once. A program that
+/// draws on the whole terminal can show the message in the middle of its screen.
+pub fn tty(members: &[Member], text: &str) {
+    let mut seen = HashSet::new();
+    for member in members {
+        for fd in [2, 1, 0] {
+            let Ok(target) = fs::read_link(format!("/proc/{}/fd/{fd}", member.pid)) else {
+                continue;
+            };
+            if !target.starts_with("/dev/pts/") || !seen.insert(target.clone()) {
+                continue;
+            }
+            let terminal = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open(&target);
+            if let Ok(mut terminal) = terminal {
+                let _ = terminal.write_all(text.as_bytes());
+            }
+        }
+    }
+}
