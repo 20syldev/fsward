@@ -1,0 +1,18 @@
+[Unit]
+Description=fsward, pauses processes that delete too many files at once
+Documentation=https://github.com/20syldev/fsward
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/fsward run --object /usr/local/lib/fsward/fsward-ebpf
+# Continues anything left paused if the daemon dies without releasing it.
+ExecStopPost=/usr/local/bin/fsward release
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+RuntimeDirectory=fsward
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
