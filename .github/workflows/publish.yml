@@ -1,0 +1,150 @@
+name: fsward publish
+
+on:
+    release:
+        types: [published]
+    workflow_dispatch:
+
+env:
+    BPF_LINKER_VERSION: "0.13.0"
+    BPF_LINKER_SHA256: "0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410"
+
+jobs:
+    verify:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - name: Install Rust
+              run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+
+            - run: cargo fmt --check
+            - run: cargo clippy --all-targets -- -D warnings
+            - run: cargo test
+
+    publish-crates:
+        needs: verify
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - name: Install Rust
+              run: rustup toolchain install stable --profile minimal --no-self-update
+
+            # Guard against publishing a tag that does not match the version of the crates
+            - id: version
+              run: |
+                  case "$GITHUB_REF" in
+                    refs/tags/*) ;;
+                    *) echo "Refusing to publish from $GITHUB_REF; run this on a tag."; exit 1 ;;
+                  esac
+                  tag="${GITHUB_REF_NAME#v}"
+                  version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "fsward") | .version')"
+                  [ "$tag" = "$version" ] || { echo "Tag $tag != Cargo.toml $version"; exit 1; }
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+
+            # Skip a version already on crates.io, such as the first one published by hand
+            - id: registry
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  index_path() {
+                    case "${#1}" in
+                      1) echo "1/$1" ;;
+                      2) echo "2/$1" ;;
+                      3) echo "3/${1:0:1}/$1" ;;
+                      *) echo "${1:0:2}/${1:2:2}/$1" ;;
+                    esac
+                  }
+                  pending=""
+                  for crate in fsward-common fsward; do
+                    if curl -sf "https://index.crates.io/$(index_path "$crate")" | grep -q "\"vers\":\"$VERSION\""; then
+                      echo "$crate@$VERSION is already on crates.io: nothing to publish." >> "$GITHUB_STEP_SUMMARY"
+                    else
+                      pending="$pending $crate"
+                    fi
+                  done
+                  echo "crates=${pending# }" >> "$GITHUB_OUTPUT"
+
+            - if: steps.registry.outputs.crates != ''
+              id: auth
+              uses: rust-lang/crates-io-auth-action@v1
+
+            - if: steps.registry.outputs.crates != ''
+              env:
+                  CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+                  CRATES: ${{ steps.registry.outputs.crates }}
+              run: |
+                  for crate in $CRATES; do
+                    cargo publish -p "$crate"
+                  done
+
+    # The archive for people who do not build it: the static daemon, the kernel program and the unit
+    archive:
+        needs: verify
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v7
+
+            - id: version
+              run: |
+                  version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "fsward") | .version')"
+                  case "$GITHUB_REF" in
+                    refs/tags/*) [ "${GITHUB_REF_NAME#v}" = "$version" ] || { echo "Tag $GITHUB_REF_NAME != Cargo.toml $version"; exit 1; } ;;
+                  esac
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+
+            - name: Install Rust
+              run: |
+                  rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl --no-self-update
+                  rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
+
+            - name: Install bpf-linker
+              run: |
+                  curl -sSfL -o bpf-linker.tar.zst "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+                  echo "${BPF_LINKER_SHA256}  bpf-linker.tar.zst" | sha256sum -c -
+                  mkdir -p "$HOME/.local/bin"
+                  tar --zstd -xf bpf-linker.tar.zst -C "$HOME/.local/bin" bpf-linker
+                  echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+            # The daemon is static, so that it runs on any distribution
+            - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p fsward
+
+            - run: cargo build --release --locked
+              working-directory: ebpf
+
+            - name: Make the archive
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  name="fsward-${VERSION}-x86_64-linux"
+                  mkdir "$name"
+                  install -m 755 target/x86_64-unknown-linux-musl/release/fsward "$name/fsward"
+                  install -m 644 ebpf/target/bpfel-unknown-none/release/fsward-ebpf "$name/fsward-ebpf"
+                  install -m 644 dist/fsward.service "$name/fsward.service"
+                  install -m 644 LICENSE README.md "$name/"
+                  tar -czf "$name.tar.gz" "$name"
+                  sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+                  cat "$name.tar.gz.sha256"
+                  ./"$name"/fsward --version
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: fsward-archive
+                  path: |
+                      fsward-*.tar.gz
+                      fsward-*.tar.gz.sha256
+                  if-no-files-found: error
+
+            # Only for a release: the archive is attached to it
+            - if: github.event_name == 'release'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.ref_name }}
+              run: gh release upload "$TAG" fsward-*.tar.gz fsward-*.tar.gz.sha256 --clobber
