@@ -48,6 +48,11 @@ impl Lang {
         Self::from_vars(|key| env::var(key).ok())
     }
 
+    /// Keeps the language for a terminal, and gives English to a pipe or a file such as the log.
+    pub fn for_output(self, is_terminal: bool) -> Self {
+        if is_terminal { self } else { Self::En }
+    }
+
     /// Returns the language to use for a process of another user, for the notification.
     ///
     /// `FSWARD_LANG` in the environment of the daemon forces the language. Otherwise the locale
@@ -242,6 +247,13 @@ mod tests {
                 .find(|(name, _)| *name == key)
                 .map(|(_, value)| (*value).to_owned())
         }
+    }
+
+    #[test]
+    fn keeps_english_outside_a_terminal() {
+        assert_eq!(Lang::Fr.for_output(true), Lang::Fr);
+        assert_eq!(Lang::Fr.for_output(false), Lang::En);
+        assert_eq!(Lang::En.for_output(false), Lang::En);
     }
 
     #[test]

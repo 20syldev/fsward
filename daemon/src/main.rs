@@ -9,6 +9,7 @@ mod state;
 mod watch;
 
 use std::fs::{self, Permissions};
+use std::io::{IsTerminal, stdout};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -154,6 +155,9 @@ fn answer(dir: &Path, request: String, fallback: impl FnOnce() -> Result<()>) ->
 /// Fails when the state file exists but cannot be read.
 fn release(dir: &Path) -> Result<()> {
     let released = state::release_saved(&dir.join("paused"))?;
-    println!("{}", Lang::current().released(released));
+
+    // Run by the service, the line goes to the journal, which stays in English.
+    let lang = Lang::current().for_output(stdout().is_terminal());
+    println!("{}", lang.released(released));
     Ok(())
 }
