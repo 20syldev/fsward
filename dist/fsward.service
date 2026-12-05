@@ -11,8 +11,15 @@ Restart=on-failure
 RestartSec=2
 TimeoutStopSec=10
 RuntimeDirectory=fsward
+
+# Not root: a throwaway user that only has what the daemon needs. The first five load the kernel
+# program, read /proc of other users and signal their processes. The last two start the
+# notification as the user whose processes were paused.
+DynamicUser=yes
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH CAP_KILL CAP_SYS_PTRACE CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH CAP_KILL CAP_SYS_PTRACE CAP_SETUID CAP_SETGID
 NoNewPrivileges=yes
-ProtectSystem=full
+ProtectSystem=strict
 
 [Install]
 WantedBy=multi-user.target
