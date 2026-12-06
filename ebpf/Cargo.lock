@@ -98,11 +98,11 @@ dependencies = [
 
 [[package]]
 name = "fsward-common"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "fsward-ebpf"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aya-ebpf",
  "fsward-common",
