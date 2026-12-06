@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 300" width="876" height="300" role="img" aria-label="fsward pauses a rm after 1000 deletions, shows a notification with Resume and Kill, and status and resume continue it">
+<rect width="876" height="300" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<style>text{white-space:pre}.l0{opacity:0;animation:a0 14s step-end infinite}@keyframes a0{0%{opacity:0}1%{opacity:1}95%{opacity:0}}.l1{opacity:0;animation:a1 14s step-end infinite}@keyframes a1{0%{opacity:0}12%{opacity:1}95%{opacity:0}}.l2{opacity:0;animation:a2 14s step-end infinite}@keyframes a2{0%{opacity:0}15%{opacity:1}95%{opacity:0}}.l3{opacity:0;animation:a3 14s step-end infinite}@keyframes a3{0%{opacity:0}18%{opacity:1}95%{opacity:0}}.l4{opacity:0;animation:a4 14s step-end infinite}@keyframes a4{0%{opacity:0}38%{opacity:1}95%{opacity:0}}.l5{opacity:0;animation:a5 14s step-end infinite}@keyframes a5{0%{opacity:0}42%{opacity:1}95%{opacity:0}}.l6{opacity:0;animation:a6 14s step-end infinite}@keyframes a6{0%{opacity:0}60%{opacity:1}95%{opacity:0}}.l7{opacity:0;animation:a7 14s step-end infinite}@keyframes a7{0%{opacity:0}64%{opacity:1}95%{opacity:0}}.n{opacity:0;animation:an 14s step-end infinite}@keyframes an{0%{opacity:0}20%{opacity:1}62%{opacity:0}}@media (prefers-reduced-motion:reduce){text,.n{animation:none!important;opacity:1!important}}</style>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" xml:space="preserve">
+<text class="l0" x="24" y="38"><tspan fill="#1b5fb3">$</tspan><tspan fill="#1f2328"> rm -rf build/</tspan></text>
+<text class="l1" x="24" y="82" fill="#b25e00">fsward: paused rm (pid 349229) after 1000 deletions.</text>
+<text class="l2" x="24" y="104" fill="#6e7781">fsward resume 349229   or   fsward kill 349229</text>
+<text class="l3" x="24" y="126" fill="#6e7781">[1]+  Stopped                 rm -rf build/</text>
+<text class="l4" x="24" y="170"><tspan fill="#1b5fb3">$</tspan><tspan fill="#1f2328"> fsward status</tspan></text>
+<text class="l5" x="24" y="192" fill="#1f2328">rm (pid 349229) paused 4s ago after 1000 deletions, processes: 349229</text>
+<text class="l6" x="24" y="236"><tspan fill="#1b5fb3">$</tspan><tspan fill="#1f2328"> fsward resume 349229</tspan></text>
+<text class="l7" x="24" y="258" fill="#1a7f37">resumed rm (pid 349229) and 0 other process(es)</text>
+</g>
+<g class="n">
+<rect x="548" y="22" width="304" height="132" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="566" y="48" font-weight="700" fill="#1f2328" font-family="system-ui, 'Segoe UI', sans-serif" font-size="14">fsward paused rm</text>
+<text x="566" y="70" fill="#57606a" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12">rm (pid 349229) deleted 1000 files in one window.</text>
+<text x="566" y="88" fill="#57606a" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12">Resume lets you delete freely for 30 s.</text>
+<rect x="566" y="106" width="120" height="30" rx="6" fill="#2f78c4"/>
+<text x="626" y="126" text-anchor="middle" fill="#ffffff" font-family="system-ui, 'Segoe UI', sans-serif" font-size="13" font-weight="600">Resume</text>
+<rect x="698" y="106" width="120" height="30" rx="6" fill="#eaeef2"/>
+<text x="758" y="126" text-anchor="middle" fill="#1f2328" font-family="system-ui, 'Segoe UI', sans-serif" font-size="13" font-weight="600">Kill</text>
+</g>
+</svg>

@@ -1,7 +1,19 @@
-# fsward
+<h1 align="center">
+    <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+        <img src="assets/logo-light.svg" alt="fsward" width="420" />
+    </picture>
+</h1>
+
+<p align="center"><em>A safety net against runaway deletions</em></p>
 
 Pauses any process of yours that deletes too many files at once, whatever started it: an AI coding
 agent, a script, a mistyped `rm -rf`.
+
+<picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg" />
+    <img src="assets/hero-dark.svg" alt="A rm is paused after 1000 deletions, a notification offers Resume or Kill, and fsward status and fsward resume continue it" />
+</picture>
 
 fsward does not look at commands or at the tool that runs them. A small eBPF program inside the
 Linux kernel counts file deletions per user, and when the count in one second reaches a threshold
@@ -73,8 +85,10 @@ them, so `--dry-run` shows what would be paused on your machine before you rely 
 
 - Linux 5.8 or later, because of the BPF ring buffer, with `CONFIG_BPF_SYSCALL`,
   `CONFIG_BPF_EVENTS` and `CONFIG_FTRACE_SYSCALLS`. Tested on Linux Mint, kernel 6.8.
-- Root. The daemon loads the kernel program, signals processes of other users and reads their
-  environment to pick a language. It has only been run as root.
+- Root, or an account with `CAP_BPF`, `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_KILL` and
+  `CAP_SYS_PTRACE`, to load the kernel program, signal processes of other users and read their
+  environment to pick a language. The notification also needs `CAP_SETUID` and `CAP_SETGID`. The
+  service file runs the daemon as a dynamic user that has only these.
 - For the notification: `notify-send` 0.8 or later (for the buttons), `setpriv`, `stdbuf` and
   `gdbus` (to close it).
 - To build the daemon: Rust 1.98 or later, which is what `aya` asks for.
@@ -150,8 +164,9 @@ burst. Use it for a few hours of normal work to see what your tools do.
 
 Without `FSWARD_LANG`, the language follows the locale (`LC_ALL`, `LC_MESSAGES`, then `LANG`): French
 for a French locale, English otherwise. The commands use their own locale. The notification uses the
-locale of the paused process, read from its environment, because the daemon runs as root. The
-journal and the error messages stay in English.
+locale of the paused process, read from its environment. The journal and the error messages stay
+in English, and so does what a command writes outside a terminal, such as `fsward release` run by
+the service.
 
 When something is paused, from any terminal of the same user:
 
@@ -175,4 +190,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now fsward
 ```
 
-`ExecStopPost` runs `fsward release`, so a crash does not leave anything frozen.
+The service does not run as root: `DynamicUser=yes` gives it a throwaway user, and only the
+capabilities listed in the requirements are kept. `ExecStopPost` runs `fsward release`, so a crash
+does not leave anything frozen.
+
+`--tty` writes on the terminal of another user, which the throwaway user may only do through the
+group `tty`. If you use it, add `SupplementaryGroups=tty` with `sudo systemctl edit fsward`.
