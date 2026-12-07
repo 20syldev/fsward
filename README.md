@@ -100,9 +100,9 @@ From the archive of the [latest release](https://github.com/20syldev/fsward/rele
 static daemon for Linux x86_64 with the kernel program and the service file:
 
 ```sh
-sha256sum -c fsward-0.1.0-x86_64-linux.tar.gz.sha256
-tar -xzf fsward-0.1.0-x86_64-linux.tar.gz
-cd fsward-0.1.0-x86_64-linux
+sha256sum -c fsward-0.1.1-x86_64-linux.tar.gz.sha256
+tar -xzf fsward-0.1.1-x86_64-linux.tar.gz
+cd fsward-0.1.1-x86_64-linux
 sudo install -m 755 fsward /usr/local/bin/fsward
 sudo install -D -m 644 fsward-ebpf /usr/local/lib/fsward/fsward-ebpf
 sudo install -m 644 fsward.service /etc/systemd/system/fsward.service
