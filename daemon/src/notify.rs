@@ -88,11 +88,16 @@ pub async fn ask(uid: u32, gid: u32, lang: Lang, title: String, body: String) ->
 }
 
 /// Returns the `setpriv` arguments that run what follows as a user, on that user's session bus.
+///
+/// The capabilities of the daemon are dropped: they would otherwise follow the change of user,
+/// since the daemon is not root.
 fn session(uid: u32, gid: u32) -> Vec<String> {
     vec![
         format!("--reuid={uid}"),
         format!("--regid={gid}"),
         "--clear-groups".to_owned(),
+        "--inh-caps=-all".to_owned(),
+        "--ambient-caps=-all".to_owned(),
         "env".to_owned(),
         format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"),
         format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
@@ -143,6 +148,20 @@ pub fn tty(members: &[Member], text: &str) {
             if let Ok(mut terminal) = terminal {
                 let _ = terminal.write_all(text.as_bytes());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session;
+
+    #[test]
+    fn drops_the_capabilities_before_running_anything_as_the_user() {
+        let arguments = session(1000, 1000);
+        let program = arguments.iter().position(|a| a == "env").unwrap();
+        for option in ["--inh-caps=-all", "--ambient-caps=-all"] {
+            assert!(arguments[..program].iter().any(|a| a == option));
         }
     }
 }
