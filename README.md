@@ -1,7 +1,7 @@
 <h1 align="center">
     <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
-        <img src="assets/logo-light.svg" alt="fsward" width="420" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/20syldev/fsward/master/assets/logo-dark.svg" />
+        <img src="https://raw.githubusercontent.com/20syldev/fsward/master/assets/logo-light.svg" alt="fsward" width="420" />
     </picture>
 </h1>
 
@@ -11,8 +11,8 @@ Pauses any process of yours that deletes too many files at once, whatever starte
 agent, a script, a mistyped `rm -rf`.
 
 <picture>
-    <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg" />
-    <img src="assets/hero-dark.svg" alt="A rm is paused after 1000 deletions, a notification offers Resume or Kill, and fsward status and fsward resume continue it" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/20syldev/fsward/master/assets/hero-light.svg" />
+    <img src="https://raw.githubusercontent.com/20syldev/fsward/master/assets/hero-dark.svg" alt="A rm is paused after 1000 deletions, a notification offers Resume or Kill, and fsward status and fsward resume continue it" />
 </picture>
 
 fsward does not look at commands or at the tool that runs them. A small eBPF program inside the
