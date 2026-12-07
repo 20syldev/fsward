@@ -3,14 +3,19 @@
 
 use aya_ebpf::{
     helpers::{
-        bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_get_current_uid_gid, bpf_ktime_get_ns,
-        bpf_send_signal,
+        bpf_get_current_pid_tgid, bpf_get_current_uid_gid, bpf_ktime_get_ns,
+        bpf_probe_read_user_str_bytes, bpf_send_signal, generated::bpf_get_current_comm,
     },
     macros::{map, tracepoint},
     maps::{Array, HashMap, LruHashMap, RingBuf},
     programs::TracePointContext,
 };
-use fsward_common::{CONFIG_KEY, Config, Event, PAUSE_SIGNAL};
+use fsward_common::{AT_FDCWD, CONFIG_KEY, Config, Event, PATH_CAP, PAUSE_SIGNAL};
+
+/// Offsets of the syscall arguments in a sys_enter record: 8 bytes of common fields, the syscall
+/// number padded to 8 bytes, then one 8 byte slot per argument.
+const ARG0: usize = 16;
+const ARG1: usize = 24;
 
 /// Counter of one user inside the current window.
 ///
@@ -47,26 +52,26 @@ static GRACE: HashMap<u32, u64> = HashMap::with_max_entries(1024, 0);
 
 /// Pause events for the daemon.
 #[map]
-static EVENTS: RingBuf = RingBuf::with_byte_size(1 << 16, 0);
+static EVENTS: RingBuf = RingBuf::with_byte_size(1 << 18, 0);
 
 /// Counts a call to unlinkat(2), which is what rm, find and git use to delete a file.
 #[tracepoint]
-pub fn unlinkat(_ctx: TracePointContext) -> u32 {
-    count();
+pub fn unlinkat(ctx: TracePointContext) -> u32 {
+    count(&ctx, Some(ARG0), ARG1);
     0
 }
 
 /// Counts a call to unlink(2).
 #[tracepoint]
-pub fn unlink(_ctx: TracePointContext) -> u32 {
-    count();
+pub fn unlink(ctx: TracePointContext) -> u32 {
+    count(&ctx, None, ARG0);
     0
 }
 
 /// Counts a call to rmdir(2).
 #[tracepoint]
-pub fn rmdir(_ctx: TracePointContext) -> u32 {
-    count();
+pub fn rmdir(ctx: TracePointContext) -> u32 {
+    count(&ctx, None, ARG0);
     0
 }
 
@@ -75,7 +80,8 @@ pub fn rmdir(_ctx: TracePointContext) -> u32 {
 /// The pause fires once per window, for the process that makes the deletion that reaches the
 /// threshold. The read-modify-write of the counter is not atomic between CPUs, so a burst
 /// spread over several CPUs may be counted slightly short.
-fn count() {
+#[inline(always)]
+fn count(ctx: &TracePointContext, dfd_at: Option<usize>, path_at: usize) {
     let Some(config) = CONFIG.get(CONFIG_KEY) else {
         return;
     };
@@ -104,7 +110,23 @@ fn count() {
     let _ = PROCESSES.insert(&pid, &own, 0);
 
     if window.count == config.threshold {
-        pause(config.dry_run != 0, pid, uid, window.count, own.count);
+        // The arguments are only read at the threshold, so the common path costs nothing more.
+        let dfd = match dfd_at {
+            // SAFETY: the offset is inside the record. The kernel reads the descriptor as an int.
+            Some(offset) => unsafe { ctx.read_at::<u64>(offset) }.map_or(-1, |value| value as i32),
+            None => AT_FDCWD,
+        };
+        // SAFETY: same record, the slot holds the user pointer to the path.
+        let path = unsafe { ctx.read_at::<*const u8>(path_at) }.unwrap_or(core::ptr::null());
+        pause(
+            config.dry_run != 0,
+            pid,
+            uid,
+            window.count,
+            own.count,
+            dfd,
+            path,
+        );
     }
 }
 
@@ -144,22 +166,41 @@ fn tally(previous: Option<Window>, start_ns: u64) -> Window {
 }
 
 /// Stops the calling process, unless this is a dry run, and tells the daemon.
-fn pause(dry_run: bool, pid: u32, uid: u32, count: u32, own_count: u32) {
+///
+/// The record is reserved first, so that nothing is stopped when the daemon cannot be told. The
+/// signal is sent before the record is submitted, so that a SIGCONT answering it comes after it.
+///
+/// Always inlined: with more than five arguments a real call passes them in r11, which kernels
+/// such as 6.8 do not have.
+#[inline(always)]
+fn pause(dry_run: bool, pid: u32, uid: u32, count: u32, own_count: u32, dfd: i32, path: *const u8) {
+    let Some(mut entry) = EVENTS.reserve::<Event>(0) else {
+        return;
+    };
     if !dry_run {
-        // SAFETY: only reads its argument; it is sent before the event to stop the process early.
+        // SAFETY: only reads its argument.
         unsafe { bpf_send_signal(PAUSE_SIGNAL) };
     }
-    let comm = bpf_get_current_comm().unwrap_or([0; 16]);
-    let _ = EVENTS.output(
-        &Event {
-            pid,
-            uid,
-            count,
-            own_count,
-            comm,
-        },
-        0,
-    );
+
+    // The record is filled field by field: an Event value would not fit on the 512 byte stack.
+    let event = entry.as_mut_ptr();
+    // SAFETY: the reservation is exclusive, aligned and as large as an Event.
+    unsafe {
+        (&raw mut (*event).pid).write(pid);
+        (&raw mut (*event).uid).write(uid);
+        (&raw mut (*event).count).write(count);
+        (&raw mut (*event).own_count).write(own_count);
+        // Written in place by the helper, which zeroes it on failure.
+        bpf_get_current_comm((&raw mut (*event).comm).cast(), 16);
+        (&raw mut (*event).dfd).write(dfd);
+        let buffer =
+            core::slice::from_raw_parts_mut((&raw mut (*event).path).cast::<u8>(), PATH_CAP);
+        // A failed read leaves length 0. The buffer holds old bytes: never read past the length.
+        let length =
+            bpf_probe_read_user_str_bytes(path, buffer).map_or(0, |read| read.len() as u32);
+        (&raw mut (*event).path_len).write(length);
+    }
+    entry.submit(0);
 }
 
 /// Required by no_std. The verifier rejects any path that could reach it.
