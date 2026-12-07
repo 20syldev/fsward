@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aya::maps::{HashMap, MapData};
 use clap::ValueEnum;
@@ -9,10 +10,14 @@ use tokio::task::JoinHandle;
 use crate::proc::{self, Member};
 use crate::signal;
 
+/// The counters of the kernel program, one per user. They are only removed here, never read, so
+/// their content is left opaque: two words, the size of the structure of the kernel program.
+pub type Windows = HashMap<MapData, u32, [u64; 2]>;
+
 /// What to do with paused processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Decision {
-    /// Let them continue, and stop counting the user's deletions for a while.
+    /// Let them continue.
     Resume,
     /// Kill them.
     Kill,
@@ -20,6 +25,7 @@ pub enum Decision {
 
 /// One pause: the process that crossed the threshold and the processes paused with it.
 ///
+/// `last` is the file of the deletion that reached the threshold, ready to be printed.
 /// `members` starts with the process that crossed the threshold. `id` only identifies the incident
 /// inside this run of the daemon. The background tasks that may answer it (the notification and
 /// the timeout) are stopped once it is decided.
@@ -29,21 +35,26 @@ pub struct Incident {
     pub pid: u32,
     pub comm: String,
     pub count: u32,
+    pub last: Option<String>,
     pub members: Vec<Member>,
     pub since: Instant,
     tasks: Vec<JoinHandle<()>>,
 }
 
-/// The pauses in progress, and the kernel map that lets a user go on after a resume.
+/// The pauses in progress, and the kernel maps that decide what a user may go on doing.
 ///
 /// `grace` maps a user id to the kernel time, in nanoseconds, until which that user's deletions are
-/// not counted. `file` lists the paused processes, for `fsward release`.
+/// not counted. `file` lists the paused processes, for `fsward release`. `allowed` holds the users
+/// who confirmed an allow, with its end, and `asking` the confirmations on screen, with their task.
 pub struct State {
     incidents: Vec<Incident>,
     next: u64,
     grace: HashMap<MapData, u32, u64>,
+    windows: Windows,
     grace_ns: u64,
     file: PathBuf,
+    allowed: BTreeMap<u32, Instant>,
+    asking: BTreeMap<u32, JoinHandle<()>>,
 }
 
 /// Reads the kernel clock that the kernel program compares against (`CLOCK_MONOTONIC`).
@@ -62,18 +73,101 @@ fn monotonic_ns() -> u64 {
 
 impl State {
     /// Creates an empty state.
-    pub fn new(grace: HashMap<MapData, u32, u64>, grace_s: u64, file: PathBuf) -> Self {
+    pub fn new(
+        grace: HashMap<MapData, u32, u64>,
+        windows: Windows,
+        grace_s: u64,
+        file: PathBuf,
+    ) -> Self {
         Self {
             incidents: Vec::new(),
             next: 1,
             grace,
+            windows,
             grace_ns: grace_s.saturating_mul(1_000_000_000),
             file,
+            allowed: BTreeMap::new(),
+            asking: BTreeMap::new(),
+        }
+    }
+
+    /// Stops counting the deletions of a user for a number of seconds from now.
+    ///
+    /// It replaces what the user had, longer or not, so that the kernel does what was confirmed.
+    pub fn allow(&mut self, uid: u32, seconds: u32) {
+        let length_ns = u64::from(seconds).saturating_mul(1_000_000_000);
+        self.set_grace(uid, monotonic_ns().saturating_add(length_ns));
+        let length = Duration::from_secs(seconds.into());
+        self.allowed.insert(uid, Instant::now() + length);
+    }
+
+    /// Counts the deletions of a user again, at once, even after a resume.
+    pub fn revoke(&mut self, uid: u32) {
+        self.allowed.remove(&uid);
+
+        // Fails when the user has no grace period, which is what is wanted.
+        let _ = self.grace.remove(&uid);
+    }
+
+    /// Returns the seconds left of an allow of a user, if one is running.
+    pub fn allowed_for(&self, uid: u32) -> Option<u64> {
+        let left = self
+            .allowed
+            .get(&uid)?
+            .checked_duration_since(Instant::now())?;
+        Some(left.as_secs() + 1)
+    }
+
+    /// Tells whether the kernel counts the deletions of a user right now.
+    pub fn is_counted(&self, uid: u32) -> bool {
+        self.grace.get(&uid, 0).unwrap_or(0) <= monotonic_ns()
+    }
+
+    /// Tells whether a confirmation is already on the screen of a user.
+    pub fn is_asking(&self, uid: u32) -> bool {
+        self.asking.contains_key(&uid)
+    }
+
+    /// Records the task that holds the confirmation on the screen of a user.
+    pub fn asking(&mut self, uid: u32, task: JoinHandle<()>) {
+        self.asking.insert(uid, task);
+    }
+
+    /// Forgets the confirmation of a user that was answered. Returns false when it was cancelled in
+    /// the meantime, and its answer must be ignored.
+    pub fn answered(&mut self, uid: u32) -> bool {
+        self.asking.remove(&uid).is_some()
+    }
+
+    /// Takes the confirmation of a user off the screen, if there is one.
+    pub fn cancel_asking(&mut self, uid: u32) {
+        if let Some(task) = self.asking.remove(&uid) {
+            task.abort();
+        }
+    }
+
+    /// Gives a user a grace period of at least `length_ns` from now: a longer one is kept.
+    fn extend_grace(&mut self, uid: u32, length_ns: u64) {
+        let current = self.grace.get(&uid, 0).unwrap_or(0);
+        self.set_grace(uid, monotonic_ns().saturating_add(length_ns).max(current));
+    }
+
+    /// Writes in the kernel the time until which the deletions of a user are not counted.
+    fn set_grace(&mut self, uid: u32, until: u64) {
+        if let Err(error) = self.grace.insert(&uid, &until, 0) {
+            eprintln!("fsward: cannot give a grace period: {error}");
         }
     }
 
     /// Records a new pause and returns its identifier.
-    pub fn open(&mut self, uid: u32, comm: String, count: u32, members: Vec<Member>) -> u64 {
+    pub fn open(
+        &mut self,
+        uid: u32,
+        comm: String,
+        count: u32,
+        members: Vec<Member>,
+        last: Option<String>,
+    ) -> u64 {
         let id = self.next;
         self.next += 1;
         self.incidents.push(Incident {
@@ -82,6 +176,7 @@ impl State {
             pid: members.first().map_or(0, |member| member.pid),
             comm,
             count,
+            last,
             members,
             since: Instant::now(),
             tasks: Vec::new(),
@@ -139,9 +234,10 @@ impl State {
 
     /// Applies an answer to a pause and returns it, or nothing when it was already answered.
     ///
-    /// A resume first gives the user a grace period in the kernel, then continues the processes,
-    /// so that they are not paused again at once.
-    pub fn decide(&mut self, id: u64, decision: Decision) -> Option<Incident> {
+    /// A resume continues the processes and counts their deletions from zero, so that they are
+    /// paused again at the threshold. With `trusted`, for an answer that a program of the user
+    /// cannot give by itself, the user also gets the grace period.
+    pub fn decide(&mut self, id: u64, decision: Decision, trusted: bool) -> Option<Incident> {
         let index = self
             .incidents
             .iter()
@@ -152,12 +248,12 @@ impl State {
         }
         match decision {
             Decision::Resume => {
-                if self.grace_ns > 0 {
-                    let until = monotonic_ns().saturating_add(self.grace_ns);
-                    if let Err(error) = self.grace.insert(&incident.uid, &until, 0) {
-                        eprintln!("fsward: cannot give a grace period: {error}");
-                    }
+                if trusted && self.grace_ns > 0 {
+                    self.extend_grace(incident.uid, self.grace_ns);
                 }
+
+                // Else the rest of this window is unwatched. Failing means there is none: fine.
+                let _ = self.windows.remove(&incident.uid);
                 for member in &incident.members {
                     signal::to_member(*member, libc::SIGCONT);
                 }
@@ -263,6 +359,7 @@ mod tests {
             pid: pids[0],
             comm: "rm".to_owned(),
             count: 1000,
+            last: None,
             members: pids
                 .iter()
                 .map(|&pid| Member {

@@ -68,6 +68,26 @@ pub fn comm(pid: u32) -> String {
         .unwrap_or_else(|_| "?".to_owned())
 }
 
+/// Returns the names of the programs that started a process, the closest first, three at most.
+///
+/// For a command typed in a terminal this is the shell, then the terminal, or the tool that runs
+/// the shell: it tells the user who is asking.
+pub fn ancestry(pid: u32) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut current = pid;
+    while names.len() < 3 {
+        let Some(parent) = stat(current).map(|found| found.ppid) else {
+            break;
+        };
+        if parent <= 1 {
+            break;
+        }
+        names.push(comm(parent));
+        current = parent;
+    }
+    names
+}
+
 /// Returns the user id and the group id of a process.
 pub fn owner(pid: u32) -> Option<(u32, u32)> {
     let meta = fs::metadata(format!("/proc/{pid}")).ok()?;
@@ -121,7 +141,16 @@ pub fn group(offender: u32, uid: u32) -> Vec<Member> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_stat;
+    use super::{ancestry, comm, parse_stat, stat};
+
+    #[test]
+    fn names_the_programs_that_started_a_process() {
+        let own = std::process::id();
+        let parent = stat(own).unwrap().ppid;
+        let names = ancestry(own);
+        assert!(names.len() <= 3);
+        assert_eq!(names.first(), (parent > 1).then(|| comm(parent)).as_ref());
+    }
 
     #[test]
     fn reads_the_fields_after_a_name_with_spaces_and_parentheses() {

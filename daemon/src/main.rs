@@ -3,6 +3,7 @@ mod i18n;
 mod ipc;
 mod load;
 mod notify;
+mod path;
 mod proc;
 mod signal;
 mod state;
@@ -12,6 +13,7 @@ use std::fs::{self, Permissions};
 use std::io::{IsTerminal, stdout};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use aya::maps::{HashMap as KernelMap, RingBuf};
@@ -20,6 +22,9 @@ use cli::{Cli, Command, RunOptions};
 use fsward_common::Config;
 use i18n::Lang;
 use tokio::net::UnixListener;
+
+/// How long the command line waits for the daemon to answer.
+const REPLY_WITHIN: Duration = Duration::from_secs(5);
 
 /// Entry point: dispatches the subcommand.
 fn main() -> Result<()> {
@@ -30,6 +35,7 @@ fn main() -> Result<()> {
         Command::Status => status(&dir),
         Command::Resume { pid } => answer(&dir, format!("resume {pid}"), || signal::resume(pid)),
         Command::Kill { pid } => answer(&dir, format!("kill {pid}"), || signal::kill(pid)),
+        Command::Allow { seconds } => allow(&dir, seconds),
         Command::Release => release(&dir),
     }
 }
@@ -69,6 +75,10 @@ async fn daemon(dir: &Path, options: RunOptions) -> Result<()> {
         .take_map("GRACE")
         .context("the kernel program has no GRACE map")?;
     let grace: KernelMap<_, u32, u64> = KernelMap::try_from(grace_map)?;
+    let windows_map = ebpf
+        .take_map("WINDOWS")
+        .context("the kernel program has no WINDOWS map")?;
+    let windows: state::Windows = KernelMap::try_from(windows_map)?;
 
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let socket = ipc::socket_path(dir);
@@ -79,8 +89,9 @@ async fn daemon(dir: &Path, options: RunOptions) -> Result<()> {
     // Anyone may connect: the daemon checks who is calling before it acts.
     fs::set_permissions(&socket, Permissions::from_mode(0o666))?;
 
-    let state = state::State::new(grace, options.grace_s, dir.join("paused"));
+    let state = state::State::new(grace, windows, options.grace_s, dir.join("paused"));
     let settings = watch::Settings {
+        min_uid: options.min_uid,
         group: !options.no_group,
         tty: options.tty,
         notify: !options.no_notify,
@@ -124,7 +135,11 @@ fn show(reply: &str) -> Result<()> {
 ///
 /// Fails when no daemon answers.
 fn status(dir: &Path) -> Result<()> {
-    match ipc::ask(dir, &format!("status {}", Lang::current().code()))? {
+    match ipc::ask(
+        dir,
+        &format!("status {}", Lang::current().code()),
+        REPLY_WITHIN,
+    )? {
         Some(reply) => show(&reply),
         None => bail!("{}", Lang::current().no_daemon(&dir.display().to_string())),
     }
@@ -139,12 +154,33 @@ fn status(dir: &Path) -> Result<()> {
 /// Fails when the daemon refuses, or when the direct signal fails.
 fn answer(dir: &Path, request: String, fallback: impl FnOnce() -> Result<()>) -> Result<()> {
     let lang = Lang::current();
-    match ipc::ask(dir, &format!("{request} {}", lang.code()))? {
+    match ipc::ask(dir, &format!("{request} {}", lang.code()), REPLY_WITHIN)? {
         Some(reply) => show(&reply),
         None => {
             eprintln!("{}", lang.no_daemon_signalling());
             fallback()
         }
+    }
+}
+
+/// Asks the daemon to stop counting the user's deletions for a while, or to count them again.
+///
+/// The daemon only does it once the user confirms on screen, and the command fails otherwise, so
+/// that `fsward allow 2m && rm -rf build` does nothing when it is refused.
+///
+/// # Errors
+///
+/// Fails when no daemon answers, or when the daemon or the user refuses.
+fn allow(dir: &Path, seconds: u32) -> Result<()> {
+    let lang = Lang::current();
+    if seconds > 0 {
+        eprintln!("{}", lang.confirm_on_screen());
+    }
+    let patience = watch::CONFIRM_WITHIN + REPLY_WITHIN;
+    match ipc::ask(dir, &format!("allow {seconds} {}", lang.code()), patience)? {
+        Some(reply) if reply.is_empty() => bail!("{}", lang.no_answer()),
+        Some(reply) => show(&reply),
+        None => bail!("{}", lang.no_daemon(&dir.display().to_string())),
     }
 }
 

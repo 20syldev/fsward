@@ -29,6 +29,8 @@ impl Drop for Bubble {
                 "gdbus",
                 "call",
                 "--session",
+                "--timeout",
+                "2",
                 "--dest",
                 "org.freedesktop.Notifications",
                 "--object-path",
@@ -47,23 +49,75 @@ impl Drop for Bubble {
 /// Shows a desktop notification with a Resume and a Kill button to the user who owns the paused
 /// processes, and returns the button that was pressed.
 ///
-/// The daemon runs as root, so `notify-send` is started through `setpriv` as that user, on that
-/// user's session bus. Returns nothing when there is no session bus, when `notify-send` fails or
-/// when the notification is closed without a choice. If the buttons are not supported, a plain
-/// notification is shown instead. The notification is closed when the returned future is dropped.
+/// Returns nothing when there is no session bus, when `notify-send` fails or when the notification
+/// is closed without a choice. If the buttons are not supported, a plain notification is shown
+/// instead. The notification is closed when the returned future is dropped.
 pub async fn ask(uid: u32, gid: u32, lang: Lang, title: String, body: String) -> Option<Decision> {
+    let body = literal(&body);
+    let buttons = [
+        ("resume", lang.resume_button()),
+        ("kill", lang.kill_button()),
+    ];
+    match choose(uid, gid, &title, &body, buttons).await {
+        Ok(Some(key)) if key == "resume" => Some(Decision::Resume),
+        Ok(Some(key)) if key == "kill" => Some(Decision::Kill),
+        Ok(_) => None,
+        Err(Failure::NoButtons) => {
+            let _ = command(uid, gid)
+                .args(["--urgency=critical", "--icon=dialog-warning"])
+                .arg(&title)
+                .arg(&body)
+                .output()
+                .await;
+            None
+        }
+        Err(Failure::NoSession) => None,
+    }
+}
+
+/// Asks the user to confirm on screen, with a Refuse and an Allow button.
+///
+/// Only a press on Allow returns true: no session bus, a failure, a closed notification and a
+/// dropped future all mean no.
+pub async fn confirm(uid: u32, gid: u32, lang: Lang, title: String, body: String) -> bool {
+    let buttons = [
+        ("refuse", lang.refuse_button()),
+        ("allow", lang.allow_button()),
+    ];
+    matches!(
+        choose(uid, gid, &title, &literal(&body), buttons).await,
+        Ok(Some(key)) if key == "allow"
+    )
+}
+
+/// Why a notification with buttons gave no answer.
+enum Failure {
+    /// There is no session bus, or nothing could be started.
+    NoSession,
+    /// `notify-send` failed, which is what happens when it cannot show buttons.
+    NoButtons,
+}
+
+/// Shows a notification with two buttons, each a key and a label, and returns the key pressed.
+async fn choose(
+    uid: u32,
+    gid: u32,
+    title: &str,
+    body: &str,
+    buttons: [(&str, &str); 2],
+) -> Result<Option<String>, Failure> {
     if !fs::exists(format!("/run/user/{uid}/bus")).unwrap_or(false) {
-        return None;
+        return Err(Failure::NoSession);
     }
     let mut child = command(uid, gid)
         .args(["--urgency=critical", "--icon=dialog-warning"])
-        .arg(format!("--action=resume={}", lang.resume_button()))
-        .arg(format!("--action=kill={}", lang.kill_button()))
-        .arg(&title)
-        .arg(&body)
+        .args(buttons.map(|(key, label)| format!("--action={key}={label}")))
+        .arg(title)
+        .arg(body)
         .spawn()
-        .ok()?;
-    let mut lines = BufReader::new(child.stdout.take()?).lines();
+        .map_err(|_| Failure::NoSession)?;
+    let stdout = child.stdout.take().ok_or(Failure::NoSession)?;
+    let mut lines = BufReader::new(stdout).lines();
 
     let id = lines.next_line().await.ok().flatten();
     let _bubble = id
@@ -71,20 +125,18 @@ pub async fn ask(uid: u32, gid: u32, lang: Lang, title: String, body: String) ->
         .map(|id| Bubble { uid, gid, id });
     let answer = lines.next_line().await.ok().flatten();
 
-    if !child.wait().await.ok()?.success() {
-        let _ = command(uid, gid)
-            .args(["--urgency=critical", "--icon=dialog-warning"])
-            .arg(&title)
-            .arg(&body)
-            .output()
-            .await;
-        return None;
+    let status = child.wait().await.map_err(|_| Failure::NoSession)?;
+    if !status.success() {
+        return Err(Failure::NoButtons);
     }
-    match answer.as_deref().map(str::trim) {
-        Some("resume") => Some(Decision::Resume),
-        Some("kill") => Some(Decision::Kill),
-        _ => None,
-    }
+    Ok(answer.map(|key| key.trim().to_owned()))
+}
+
+/// Prepares a text for the body argument of `notify-send`, which decodes backslash escapes.
+///
+/// A file name such as `a\256` would otherwise make it crash without showing anything.
+fn literal(body: &str) -> String {
+    body.replace('\\', r"\\")
 }
 
 /// Returns the `setpriv` arguments that run what follows as a user, on that user's session bus.
@@ -154,7 +206,7 @@ pub fn tty(members: &[Member], text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::session;
+    use super::{literal, session};
 
     #[test]
     fn drops_the_capabilities_before_running_anything_as_the_user() {
@@ -163,5 +215,11 @@ mod tests {
         for option in ["--inh-caps=-all", "--ambient-caps=-all"] {
             assert!(arguments[..program].iter().any(|a| a == option));
         }
+    }
+
+    #[test]
+    fn keeps_notify_send_from_decoding_backslashes() {
+        assert_eq!(literal(r"a\256\n"), r"a\\256\\n");
+        assert_eq!(literal("two\nlines"), "two\nlines");
     }
 }
