@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
+use aya::Ebpf;
 use aya::maps::{MapData, RingBuf};
 use fsward_common::{Event, PATH_CAP};
 use tokio::io::AsyncReadExt;
@@ -53,12 +54,14 @@ pub struct Settings {
 /// Runs the daemon until it is interrupted or asked to stop, then releases every paused process.
 ///
 /// It reads the pause events of the kernel program, answers the clients of the control socket,
-/// and applies the answers that come from the notifications and from the timeout.
+/// and applies the answers that come from the notifications and from the timeout. `ebpf` keeps the
+/// kernel program attached: it is dropped before the processes continue, after an error too.
 ///
 /// # Errors
 ///
 /// Fails when the event buffer cannot be polled or the control socket breaks.
 pub async fn serve(
+    ebpf: Ebpf,
     ring: RingBuf<MapData>,
     listener: UnixListener,
     mut state: State,
@@ -72,10 +75,13 @@ pub async fn serve(
     let mut terminate = unix_signal(SignalKind::terminate())?;
     let mut interrupt = unix_signal(SignalKind::interrupt())?;
 
-    loop {
+    let result = loop {
         tokio::select! {
             guard = ready.readable_mut() => {
-                let mut guard = guard?;
+                let mut guard = match guard {
+                    Ok(guard) => guard,
+                    Err(error) => break Err(error.into()),
+                };
                 let ring = guard.get_inner_mut();
                 while let Some(item) = ring.next() {
                     let Some(event) = read_event(&item) else {
@@ -90,7 +96,10 @@ pub async fn serve(
                 guard.clear_ready();
             }
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(error) => break Err(error.into()),
+                };
                 log_gone(state.prune());
                 match ipc::handle(stream, &mut state, &settings).await {
                     Ok(Some(asking)) => confirm(&mut state, &confirmations, asking),
@@ -117,13 +126,25 @@ pub async fn serve(
             _ = tokio::time::sleep(PRUNE_EVERY), if state.has_incidents() => {
                 log_gone(state.prune());
             }
-            _ = interrupt.recv() => break,
-            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break Ok(()),
+            _ = terminate.recv() => break Ok(()),
+        }
+    };
+
+    // Detached first: a process that continues would reach the threshold and be paused again.
+    drop(ebpf);
+
+    // A pause whose event was not read yet is not in the state. A dry run paused nothing.
+    if !settings.dry_run {
+        while let Some(item) = ready.get_mut().next() {
+            if let Some(event) = read_event(&item) {
+                // Fails when the process is gone, which leaves nothing to continue.
+                let _ = signal::resume(event.pid);
+            }
         }
     }
-
     state.release_all();
-    Ok(())
+    result
 }
 
 /// Shows the confirmation of an allow, in a task of its own so that the daemon keeps watching.

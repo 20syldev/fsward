@@ -108,11 +108,8 @@ async fn daemon(dir: &Path, options: RunOptions) -> Result<()> {
         eprintln!("fsward: dry run, nothing will be paused");
     }
 
-    let result = watch::serve(ring, listener, state, settings).await;
+    let result = watch::serve(ebpf, ring, listener, state, settings).await;
     let _ = fs::remove_file(&socket);
-
-    // The kernel program stays attached for as long as this handle lives.
-    drop(ebpf);
     result
 }
 
