@@ -39,7 +39,8 @@ type Answer = (u64, Decision, bool);
 /// and `notify` shows a desktop notification. After `timeout_s` seconds without an answer (zero
 /// never answers), `on_timeout` is applied. `grace_s` is the grace period that the Resume button
 /// gives, and is only used in the messages. With `dry_run` the kernel program stops nothing and the daemon
-/// only writes a line in the journal for each event.
+/// only writes a line in the journal for each event. `ignored` holds the names of the directories
+/// whose content the kernel program does not count, only for `status` to tell.
 pub struct Settings {
     pub min_uid: u32,
     pub group: bool,
@@ -49,6 +50,7 @@ pub struct Settings {
     pub timeout_s: u64,
     pub on_timeout: Decision,
     pub grace_s: u64,
+    pub ignored: Vec<String>,
 }
 
 /// Runs the daemon until it is interrupted or asked to stop, then releases every paused process.

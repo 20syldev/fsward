@@ -324,6 +324,17 @@ impl Lang {
         }
     }
 
+    /// The line of `status` that names the ignored directories, or nothing when there are none.
+    pub fn status_ignored(self, names: &str) -> String {
+        match self {
+            _ if names.is_empty() => String::new(),
+            Self::En => format!("deletions are not counted inside directories named: {names}\n"),
+            Self::Fr => {
+                format!("suppressions non comptées dans les dossiers nommés : {names}\n")
+            }
+        }
+    }
+
     /// The line of `status` while an allow runs.
     pub fn status_allowed(self, seconds: u64) -> String {
         let left = self.duration(seconds);
@@ -467,6 +478,17 @@ mod tests {
                 .status_line("rm", 1, 2, 1000, "1", &last)
                 .ends_with("processes: 1\n    Last deletion: /a/b\n")
         );
+    }
+
+    #[test]
+    fn names_the_ignored_directories_only_when_there_are_some() {
+        assert_eq!(Lang::En.status_ignored(""), "");
+        assert_eq!(Lang::Fr.status_ignored(""), "");
+        assert_eq!(
+            Lang::En.status_ignored("dist, .next"),
+            "deletions are not counted inside directories named: dist, .next\n"
+        );
+        assert!(Lang::Fr.status_ignored("dist").ends_with("nommés : dist\n"));
     }
 
     #[test]

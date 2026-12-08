@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use fsward_common::{MAX_IGNORED, NAME_CAP};
 
 use crate::state::Decision;
 
@@ -92,6 +93,13 @@ pub struct RunOptions {
     #[arg(long)]
     pub tty: bool,
 
+    /// Do not count deletions inside directories of these exact names, at any depth.
+    ///
+    /// Names are separated by commas, and the option may be repeated: at most 16 names of at most
+    /// 31 bytes.
+    #[arg(long, value_name = "NAMES", value_delimiter = ',', value_parser = directory_name)]
+    pub ignore_dir: Vec<String>,
+
     /// Compiled kernel program.
     #[arg(
         long,
@@ -99,6 +107,45 @@ pub struct RunOptions {
         default_value = "/usr/local/lib/fsward/fsward-ebpf"
     )]
     pub object: PathBuf,
+}
+
+impl RunOptions {
+    /// Returns the ignored directory names, each of them once, in the order they were given.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there are more of them than the kernel program can hold.
+    pub fn ignored(&self) -> Result<Vec<String>, String> {
+        let mut names: Vec<String> = Vec::new();
+        for name in &self.ignore_dir {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        if names.len() > MAX_IGNORED {
+            return Err(format!(
+                "--ignore-dir takes at most {MAX_IGNORED} names, {} were given",
+                names.len()
+            ));
+        }
+        Ok(names)
+    }
+}
+
+/// Checks that a text can be the name of an ignored directory.
+fn directory_name(text: &str) -> Result<String, String> {
+    let longest = NAME_CAP - 1;
+    if text.is_empty() {
+        Err("a directory name cannot be empty".to_owned())
+    } else if text == "." || text == ".." {
+        Err("`.` and `..` are not directory names".to_owned())
+    } else if text.contains('/') {
+        Err("give a name alone, without `/`, such as node_modules".to_owned())
+    } else if text.len() > longest {
+        Err(format!("a directory name can be {longest} bytes at most"))
+    } else {
+        Ok(text.to_owned())
+    }
 }
 
 /// Longest time during which deletions can be allowed, in seconds.
@@ -123,7 +170,57 @@ fn duration(text: &str) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::duration;
+    use clap::Parser;
+
+    use super::{Cli, Command, RunOptions, directory_name, duration};
+
+    fn run(arguments: &[&str]) -> Result<RunOptions, clap::Error> {
+        let line = ["fsward", "run"].iter().chain(arguments);
+        match Cli::try_parse_from(line)?.command {
+            Command::Run(options) => Ok(options),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn ignores_no_directory_by_default() {
+        assert_eq!(run(&[]).unwrap().ignored(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn reads_ignored_names_with_commas_and_repeated() {
+        let arguments = [
+            "--ignore-dir",
+            "node_modules,.next",
+            "--ignore-dir=dist,.next",
+        ];
+        let names = run(&arguments).unwrap().ignored().unwrap();
+        assert_eq!(names, ["node_modules", ".next", "dist"]);
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_directory_name() {
+        let long = "a".repeat(32);
+        for text in ["", ".", "..", "a/b", "/", "dist/", &long, &"é".repeat(16)] {
+            assert!(directory_name(text).is_err(), "{text}");
+        }
+        for text in ["...", ".git", "My Files", &"a".repeat(31)] {
+            assert_eq!(directory_name(text).as_deref(), Ok(text));
+        }
+        for list in ["", "dist,", "a,,b", ",a", "ok,a/b"] {
+            assert!(run(&["--ignore-dir", list]).is_err(), "{list}");
+        }
+    }
+
+    #[test]
+    fn refuses_more_than_sixteen_names() {
+        let names: Vec<String> = (0..17).map(|n| format!("d{n}")).collect();
+        let sixteen = names[..16].join(",");
+        let options = run(&["--ignore-dir", &sixteen, "--ignore-dir", "d0"]).unwrap();
+        assert_eq!(options.ignored().map(|found| found.len()), Ok(16));
+        let options = run(&["--ignore-dir", &names.join(",")]).unwrap();
+        assert!(options.ignored().unwrap_err().contains("at most 16"));
+    }
 
     #[test]
     fn reads_seconds_minutes_and_off() {

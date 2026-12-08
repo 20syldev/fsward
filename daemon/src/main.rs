@@ -1,3 +1,4 @@
+mod btf;
 mod cli;
 mod i18n;
 mod ipc;
@@ -59,12 +60,13 @@ fn run(dir: &Path, options: RunOptions) -> Result<()> {
 /// Fails when the kernel program cannot be loaded or attached, or when the socket cannot be
 /// created.
 async fn daemon(dir: &Path, options: RunOptions) -> Result<()> {
+    let mut ignored = options.ignored().map_err(anyhow::Error::msg)?;
     let config = Config {
         threshold: options.threshold,
         min_uid: options.min_uid,
         window_ns: options.window_ms.saturating_mul(1_000_000),
         dry_run: u32::from(options.dry_run),
-        pad: 0,
+        daemon_pid: std::process::id(),
     };
     let mut ebpf = load::attach(&options.object, config)?;
     let events = ebpf
@@ -81,6 +83,14 @@ async fn daemon(dir: &Path, options: RunOptions) -> Result<()> {
     let windows: state::Windows = KernelMap::try_from(windows_map)?;
 
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let names = path::printable(Path::new(&ignored.join(", ")));
+    if !ignored.is_empty()
+        && let Err(error) = load::ignore(&mut ebpf, &ignored, dir)
+    {
+        eprintln!("fsward: warning: cannot ignore the directories {names}: {error:#}");
+        eprintln!("fsward: warning: every deletion is counted, nothing is ignored");
+        ignored.clear();
+    }
     let socket = ipc::socket_path(dir);
     let _ = fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket)
@@ -99,11 +109,15 @@ async fn daemon(dir: &Path, options: RunOptions) -> Result<()> {
         timeout_s: options.timeout_s,
         on_timeout: options.on_timeout,
         grace_s: options.grace_s,
+        ignored,
     };
     eprintln!(
         "fsward: watching, pause at {} deletions per {} ms for uid >= {}",
         options.threshold, options.window_ms, options.min_uid
     );
+    if !settings.ignored.is_empty() {
+        eprintln!("fsward: not counting deletions inside directories named {names}");
+    }
     if options.dry_run {
         eprintln!("fsward: dry run, nothing will be paused");
     }

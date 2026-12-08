@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 use crate::cli::LONGEST_ALLOW;
 use crate::i18n::Lang;
+use crate::path;
 use crate::state::{Decision, State};
 use crate::watch::Settings;
 
@@ -97,7 +98,7 @@ pub async fn handle(
 
     let reply = match parse(&line) {
         None => Lang::En.bad_request().to_owned(),
-        Some((Request::Status, lang)) => status(state, caller.uid(), lang),
+        Some((Request::Status, lang)) => status(state, settings, caller.uid(), lang),
         Some((Request::Resume(pid), lang)) => {
             answer(state, caller.uid(), pid, Decision::Resume, lang)
         }
@@ -148,8 +149,8 @@ pub async fn send(write: &mut OwnedWriteHalf, reply: &str) -> Result<()> {
     Ok(())
 }
 
-/// Lists the pauses of the caller, or all of them for root.
-fn status(state: &State, caller: u32, lang: Lang) -> String {
+/// Lists the pauses of the caller, or all of them for root, after what is not counted.
+fn status(state: &State, settings: &Settings, caller: u32, lang: Lang) -> String {
     let lines: Vec<String> = state
         .incidents()
         .iter()
@@ -173,10 +174,12 @@ fn status(state: &State, caller: u32, lang: Lang) -> String {
     let allowed = state
         .allowed_for(caller)
         .map_or_else(String::new, |seconds| lang.status_allowed(seconds));
+    let names = path::printable(Path::new(&settings.ignored.join(", ")));
+    let head = lang.status_ignored(&names) + &allowed;
     if lines.is_empty() {
-        allowed + lang.nothing_paused()
+        head + lang.nothing_paused()
     } else {
-        allowed + &lines.concat()
+        head + &lines.concat()
     }
 }
 
