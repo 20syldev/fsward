@@ -96,8 +96,14 @@ pub struct RunOptions {
     /// Do not count deletions inside directories of these exact names, at any depth.
     ///
     /// Names are separated by commas, and the option may be repeated: at most 16 names of at most
-    /// 31 bytes.
-    #[arg(long, value_name = "NAMES", value_delimiter = ',', value_parser = directory_name)]
+    /// 31 bytes. The environment variable is the way to give a name with a space.
+    #[arg(
+        long,
+        env = "FSWARD_IGNORE_DIR",
+        value_name = "NAMES",
+        value_delimiter = ',',
+        value_parser = directory_name
+    )]
     pub ignore_dir: Vec<String>,
 
     /// Compiled kernel program.
