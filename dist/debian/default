@@ -1,8 +1,12 @@
-# Options added to the command line of the fsward service. Only root can change this file.
+# Settings of the fsward service. Only root can change this file.
 #
-# Do not count what is inside directories of these names (see "Ignored directories" in the README
-# for what this gives up):
-#   FSWARD_OPTS="--ignore-dir node_modules,.next"
-#
-# Restart the service after a change: sudo systemctl restart fsward
+# Do not count what is inside directories of these exact names, at any depth. These are caches that
+# programs empty by themselves and rebuild (see "Ignored directories" in the README for what this
+# gives up). Separate the names with commas; a name may contain a space. At most 16 names.
+FSWARD_IGNORE_DIR="node_modules,.next,Code Cache,GPUCache,Cache,cache2"
+
+# Other options of the command line, separated by spaces, for example "--no-notify".
+# A name with a space does not work here, use FSWARD_IGNORE_DIR for the directories.
 FSWARD_OPTS=""
+
+# Restart the service after a change: sudo systemctl restart fsward
