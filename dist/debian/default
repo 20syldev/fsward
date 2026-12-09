@@ -1,0 +1,8 @@
+# Options added to the command line of the fsward service. Only root can change this file.
+#
+# Do not count what is inside directories of these names (see "Ignored directories" in the README
+# for what this gives up):
+#   FSWARD_OPTS="--ignore-dir node_modules,.next"
+#
+# Restart the service after a change: sudo systemctl restart fsward
+FSWARD_OPTS=""

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# Stopping the service continues everything it paused. An upgrade restarts it later, from postinst.
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl stop fsward || true
+    fi
+fi
+
+exit 0

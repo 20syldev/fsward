@@ -134,12 +134,24 @@ jobs:
                   cat "$name.tar.gz.sha256"
                   ./"$name"/fsward --version
 
+            # The same files for Debian and Ubuntu, with the service file of the package
+            - name: Make the Debian package
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  name="fsward-${VERSION}-x86_64-linux"
+                  sh dist/deb.sh "$VERSION" "$name/fsward" "$name/fsward-ebpf" .
+                  cat "fsward_${VERSION}_amd64.deb.sha256"
+                  dpkg-deb --info "fsward_${VERSION}_amd64.deb"
+
             - uses: actions/upload-artifact@v4
               with:
                   name: fsward-archive
                   path: |
                       fsward-*.tar.gz
                       fsward-*.tar.gz.sha256
+                      fsward_*.deb
+                      fsward_*.deb.sha256
                   if-no-files-found: error
 
             # Only for a release: the archive is attached to it
@@ -147,4 +159,4 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
                   TAG: ${{ github.ref_name }}
-              run: gh release upload "$TAG" fsward-*.tar.gz fsward-*.tar.gz.sha256 --clobber
+              run: gh release upload "$TAG" fsward-*.tar.gz fsward-*.tar.gz.sha256 fsward_*.deb fsward_*.deb.sha256 --clobber

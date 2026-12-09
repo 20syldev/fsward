@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    # A manual install comes first: its unit overrides the one of the package, and its binary is
+    # found before it in the PATH
+    for old in /etc/systemd/system/fsward.service /usr/local/bin/fsward; do
+        if [ -e "$old" ]; then
+            echo "fsward: $old comes from a manual install and takes precedence over this package: remove it." >&2
+        fi
+    done
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        if [ -z "$2" ]; then
+            # First install
+            systemctl enable fsward || true
+            systemctl start fsward || echo "fsward: the service did not start, see: systemctl status fsward" >&2
+        elif systemctl is-enabled --quiet fsward; then
+            # An upgrade, or a package that was removed and is back. A service that the
+            # administrator disabled stays as it is.
+            systemctl restart fsward || echo "fsward: the service did not restart, see: systemctl status fsward" >&2
+        fi
+    fi
+fi
+
+exit 0

@@ -1,0 +1,19 @@
+Package: fsward
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Sylvain L. <git@sylvain.sh>
+Section: admin
+Priority: optional
+Installed-Size: @SIZE@
+Depends: systemd
+Recommends: libnotify-bin (>= 0.8), libglib2.0-bin
+Homepage: https://github.com/20syldev/fsward
+Description: safety net against runaway deletions
+ Pauses any process of yours that deletes too many files at once, whatever
+ started it: an AI coding agent, a script, a mistyped rm -rf. A kernel program
+ counts the deletions of each user, and a service shows a notification with
+ Resume and Kill buttons.
+ .
+ The daemon is static. The notification needs notify-send 0.8 or later and
+ gdbus, which the recommended packages bring, and setpriv and stdbuf, which
+ are always there.

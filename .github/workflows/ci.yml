@@ -21,3 +21,12 @@ jobs:
             - run: cargo fmt --check
             - run: cargo clippy --all-targets -- -D warnings
             - run: cargo test
+
+            # The package is only made for a release, so check here that its script still works
+            - name: Build the Debian package
+              run: |
+                  cp /bin/true daemon-stand-in
+                  cp /bin/true kernel-program-stand-in
+                  sh dist/deb.sh 0.0.0 daemon-stand-in kernel-program-stand-in .
+                  dpkg-deb --info fsward_0.0.0_amd64.deb
+                  dpkg-deb --contents fsward_0.0.0_amd64.deb

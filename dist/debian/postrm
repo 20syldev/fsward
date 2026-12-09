@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if [ "$1" = purge ]; then
+        # What `systemctl enable` made, which the missing unit file no longer lets disable remove
+        rm -f /etc/systemd/system/multi-user.target.wants/fsward.service
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+    fi
+fi
+
+exit 0

@@ -1,0 +1,10 @@
+# The kernel program is a BPF object, not a program for the CPU, and stripping it would remove the
+# information the kernel needs to load it.
+fsward: binary-from-other-architecture [usr/lib/fsward/fsward-ebpf]
+fsward: unstripped-binary-or-object [usr/lib/fsward/fsward-ebpf]
+
+# The daemon is a static executable.
+fsward: shared-library-lacks-prerequisites [usr/bin/fsward]
+
+# The maintainer scripts do not use debhelper.
+fsward: maintainer-script-calls-systemctl [*]
