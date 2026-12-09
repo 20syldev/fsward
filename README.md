@@ -30,7 +30,8 @@ answer.
 - At the threshold, it sends `SIGSTOP` to the process that makes that deletion and puts an event in
   a ring buffer. Nothing waits for a program in user space, so the cap is the threshold itself.
 - The daemon then stops the other processes of the same process group and of the same user (what
-  `find | xargs rm` is made of), shows a desktop notification, and waits for an answer.
+  `find | xargs rm` is made of), shows a desktop notification, and waits for an answer. A process
+  in the first group of its session, which on a desktop is the whole session, is paused alone.
 - The notification, the journal and `fsward status` show the **last deletion**, the file whose
   removal reached the threshold, so that you can tell a build folder from your documents. It is one
   file out of the burst, not a list of what was deleted.
@@ -119,8 +120,31 @@ them, so `--dry-run` shows what would be paused on your machine before you rely 
 
 ## Install
 
-From the archive of the [latest release](https://github.com/20syldev/fsward/releases/latest), a
-static daemon for Linux x86_64 with the kernel program and the service file:
+On Debian, Ubuntu and Linux Mint, with the `.deb` of the
+[latest release](https://github.com/20syldev/fsward/releases/latest):
+
+```sh
+sha256sum -c fsward_0.3.0_amd64.deb.sha256
+sudo apt install ./fsward_0.3.0_amd64.deb
+```
+
+It puts the daemon in `/usr/bin`, the kernel program in `/usr/lib/fsward` and the service file in
+place, then starts the service. Installing a newer package restarts it, and removing the package
+stops it first, which continues what it had paused. The options of the service go in
+`/etc/default/fsward`.
+
+Coming from the manual install below, remove it first: its files take precedence over the package.
+
+```sh
+sudo systemctl disable --now fsward
+sudo rm /usr/local/bin/fsward /usr/local/lib/fsward/fsward-ebpf /etc/systemd/system/fsward.service
+```
+
+If you added a drop-in with `sudo systemctl edit fsward`, move its options to
+`/etc/default/fsward` and delete it: its `ExecStart` would run the old paths.
+
+On other distributions, use the archive of the latest release, a static daemon for Linux x86_64
+with the kernel program and the service file:
 
 ```sh
 sha256sum -c fsward-0.3.0-x86_64-linux.tar.gz.sha256
@@ -174,7 +198,7 @@ sudo target/release/fsward run --object ebpf/target/bpfel-unknown-none/release/f
 | `--no-notify`   |                                   | Do not show a desktop notification                              |
 | `--tty`         |                                   | Also write a message on the terminal of the paused processes    |
 | `--dry-run`     |                                   | Stop nothing, write in the journal what would be paused         |
-| `--ignore-dir`  |                                   | Do not count deletions inside directories of these names        |
+| `--ignore-dir`  |                                   | Names of directories not counted (or `FSWARD_IGNORE_DIR`)       |
 | `--object`      | /usr/local/lib/fsward/fsward-ebpf | Compiled kernel program (or the `FSWARD_OBJECT` variable)       |
 | `--runtime-dir` | /run/fsward                       | Control socket and state file (global, or `FSWARD_RUNTIME_DIR`) |
 
@@ -186,13 +210,20 @@ that file is a best guess. Use it for a few hours of normal work to see what you
 ### Ignored directories
 
 Some directories are deleted all the time and cost nothing to rebuild. `--ignore-dir` takes their
-names, separated by commas without spaces, and may be repeated (16 names of 31 bytes at most). What
-is inside a directory with one of these exact names (case matters), at any depth, is not counted.
-The directory itself is. Nothing is ignored by default.
+names, separated by commas, and may be repeated (16 names of 31 bytes at most). What is inside a
+directory with one of these exact names (case matters), at any depth, is not counted. The directory
+itself is. The daemon ignores nothing unless you ask, but the Debian package asks for you: a browser
+clears its cache in one burst, and a tool that pauses the browser at its first cleanup does not stay
+installed. Its list is `node_modules`, `.next`, `Code Cache`, `GPUCache`, `Cache` and `cache2`.
 
-For the service, only root can set it: run `sudo systemctl edit fsward`, add the lines below, then
-`sudo systemctl restart fsward`. The empty `ExecStart=` clears the command of the service, and the
-next line repeats it with the option added.
+For the service, only root can set it. With the Debian package, change `FSWARD_IGNORE_DIR` in
+`/etc/default/fsward`, which is the same option as an environment variable (a name may contain a
+space there, and an option on the command line replaces it), then run
+`sudo systemctl restart fsward`. A package upgrade keeps your file.
+
+With a manual install nothing is ignored until you ask: run `sudo systemctl edit fsward`, add the
+lines below, then restart the service. The empty `ExecStart=` clears the command of the service,
+and the next line repeats it with the option added.
 
 ```ini
 [Service]
@@ -273,6 +304,8 @@ lets the owner of the paused processes (or root) answer. Without a running daemo
 `kill` simply signal the process.
 
 ## Run as a service
+
+For a build from source: the Debian package already installs and starts the service.
 
 ```sh
 sudo install -m 755 target/release/fsward /usr/local/bin/fsward
