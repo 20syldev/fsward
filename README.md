@@ -124,8 +124,8 @@ On Debian, Ubuntu and Linux Mint, with the `.deb` of the
 [latest release](https://github.com/20syldev/fsward/releases/latest):
 
 ```sh
-sha256sum -c fsward_0.3.0_amd64.deb.sha256
-sudo apt install ./fsward_0.3.0_amd64.deb
+sha256sum -c fsward_0.4.0_amd64.deb.sha256
+sudo apt install ./fsward_0.4.0_amd64.deb
 ```
 
 It puts the daemon in `/usr/bin`, the kernel program in `/usr/lib/fsward` and the service file in
@@ -147,9 +147,9 @@ On other distributions, use the archive of the latest release, a static daemon f
 with the kernel program and the service file:
 
 ```sh
-sha256sum -c fsward-0.3.0-x86_64-linux.tar.gz.sha256
-tar -xzf fsward-0.3.0-x86_64-linux.tar.gz
-cd fsward-0.3.0-x86_64-linux
+sha256sum -c fsward-0.4.0-x86_64-linux.tar.gz.sha256
+tar -xzf fsward-0.4.0-x86_64-linux.tar.gz
+cd fsward-0.4.0-x86_64-linux
 sudo install -m 755 fsward /usr/local/bin/fsward
 sudo install -D -m 644 fsward-ebpf /usr/local/lib/fsward/fsward-ebpf
 sudo install -m 644 fsward.service /etc/systemd/system/fsward.service
