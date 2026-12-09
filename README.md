@@ -25,7 +25,8 @@ answer.
 
 - The kernel program is attached to the `unlinkat`, `unlink` and `rmdir` system calls. It keeps one
   counter per user and per window (default: 1000 deletions in 1000 ms, users with an id of 1000 or
-  more).
+  more). With [`--ignore-dir`](#ignored-directories), it counts a little later, once the kernel
+  knows which directory the entry is in.
 - At the threshold, it sends `SIGSTOP` to the process that makes that deletion and puts an event in
   a ring buffer. Nothing waits for a program in user space, so the cap is the threshold itself.
 - The daemon then stops the other processes of the same process group and of the same user (what
@@ -68,8 +69,10 @@ them, so `--dry-run` shows what would be paused on your machine before you rely 
 
 - Slow deletion is not caught. `find -exec rm {} \;` removed 3000 files at about 240 per second and
   stayed under a threshold of 500 per second.
+- Without [`--ignore-dir`](#ignored-directories), deletions made through `io_uring` or by 32-bit
+  programs are not counted.
 - A deliberate bulk deletion such as `rm -rf node_modules` stops too. Nothing separates it from a
-  mistake except you.
+  mistake except you, or a name you chose to [ignore](#ignored-directories).
 - A tool that removes thousands of files at once, such as a test suite cleaning up its temporary
   files, is paused like a mistake. Spread its deletions out, or run it after `fsward allow`.
 - The grace period applies to the whole user, not to one process: for 30 s after the Resume
@@ -85,9 +88,10 @@ them, so `--dry-run` shows what would be paused on your machine before you rely 
 - A tool that runs commands for an agent may destroy a paused command as soon as its call
   returns. The deletion is then stopped for good, and Resume has nothing to continue.
 - It limits the damage, it does not undo it. Files deleted before the pause are gone.
-- No folder or program can be left out of the count. The daemon only learns a path once the
-  process is stopped, and a shell reports a command stopped even when it is continued at once,
-  which would break `rm -rf build && make`.
+- No program can be left out of the count, and folders only by name, with
+  [`--ignore-dir`](#ignored-directories), which gives up some protection. The daemon cannot make
+  other exceptions: it only learns a path once the process is stopped, and a shell reports a command
+  stopped even when it is continued at once, which would break `rm -rf build && make`.
 - The file of the last deletion is written in the journal, readable by the administrators. While
   the notification is open, other users of the machine can also see it in the process list.
 - It is a safety net against accidents, not a defence against a process that wants to get around
@@ -105,6 +109,9 @@ them, so `--dry-run` shows what would be paused on your machine before you rely 
 - Some older kernels ask for more than `CAP_PERFMON` when `kernel.perf_event_paranoid` is 4: on
   Ubuntu's 6.8.0-38 the service fails to start with `Permission denied` on `perf_event_open`, while
   6.8.0-151 starts. Update the kernel.
+- Only for [`--ignore-dir`](#ignored-directories): a kernel with BTF (`/sys/kernel/btf/vmlinux`),
+  `CONFIG_KPROBE_EVENTS` and `CONFIG_SECURITY_PATH`. Tested in virtual machines on Ubuntu's 6.8
+  kernels.
 - For the notification: `notify-send` 0.8 or later (for the buttons), `setpriv`, `stdbuf` and
   `gdbus` (to close it).
 - To build the daemon: Rust 1.98 or later, which is what `aya` asks for.
@@ -143,6 +150,8 @@ cargo install bpf-linker
 cargo build --release
 ```
 
+Build the kernel program on the CPU architecture it will run on: `--ignore-dir` depends on it.
+
 `cargo install bpf-linker` needs LLVM development files that match the nightly compiler. The
 prebuilt binary from the [releases](https://github.com/aya-rs/bpf-linker/releases) of `bpf-linker`
 avoids that.
@@ -165,6 +174,7 @@ sudo target/release/fsward run --object ebpf/target/bpfel-unknown-none/release/f
 | `--no-notify`   |                                   | Do not show a desktop notification                              |
 | `--tty`         |                                   | Also write a message on the terminal of the paused processes    |
 | `--dry-run`     |                                   | Stop nothing, write in the journal what would be paused         |
+| `--ignore-dir`  |                                   | Do not count deletions inside directories of these names        |
 | `--object`      | /usr/local/lib/fsward/fsward-ebpf | Compiled kernel program (or the `FSWARD_OBJECT` variable)       |
 | `--runtime-dir` | /run/fsward                       | Control socket and state file (global, or `FSWARD_RUNTIME_DIR`) |
 
@@ -172,6 +182,56 @@ With `--dry-run`, each time the threshold is reached the journal says which proc
 been paused, how many of the deletions it made itself, which shows who is really behind a burst,
 and the file it was deleting. The process is not stopped, so for a name relative to a directory
 that file is a best guess. Use it for a few hours of normal work to see what your tools do.
+
+### Ignored directories
+
+Some directories are deleted all the time and cost nothing to rebuild. `--ignore-dir` takes their
+names, separated by commas without spaces, and may be repeated (16 names of 31 bytes at most). What
+is inside a directory with one of these exact names (case matters), at any depth, is not counted.
+The directory itself is. Nothing is ignored by default.
+
+For the service, only root can set it: run `sudo systemctl edit fsward`, add the lines below, then
+`sudo systemctl restart fsward`. The empty `ExecStart=` clears the command of the service, and the
+next line repeats it with the option added.
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/fsward run --object /usr/local/lib/fsward/fsward-ebpf --ignore-dir node_modules,.next
+```
+
+The journal lists the names at startup and so does `fsward status`. A name that is refused stops
+the daemon from starting, and then nothing is watched: check `systemctl status fsward` after the
+restart. `--dry-run` works with the option too. What it gives up:
+
+- Nothing below such a name is counted, whatever it holds and whoever deletes it: no pause, no
+  notification, no line in the journal. What is moved there loses its protection, and any program of
+  yours can move files there first, then delete them.
+- Only the other deletions count, and the window does not stretch. A project with fewer files and
+  folders outside the ignored directories than the threshold is now deleted without a pause. So may
+  be several of them in a row, or a larger one: deleting ignored files takes time, and what is left
+  to count may never reach the threshold within one window.
+- A name says nothing about what a directory holds. `dist` or `build` sometimes hold files you
+  wrote, as the `dist/` of this repository does.
+- What matters is the directory the file is really in, once symbolic links are followed. The search
+  stops at the top of a mounted filesystem or bind mount, whose own name is not looked at: a volume
+  mounted on `node_modules` is still counted. Only the 48 directories above a file are looked at.
+
+With the option, the kernel program counts when the kernel is about to remove the entry, instead of
+when the system call starts:
+
+- Removing a file that does not exist is no longer counted.
+- Deletions made through `io_uring` or by 32-bit programs, which are not counted without the
+  option, now are, without a last deletion. Requests already submitted to `io_uring` still run
+  before the pause takes effect, and the message may name its worker thread (`iou-wrk-…`).
+- Each deletion costs more. In virtual machines on `tmpfs`, where deleting is cheapest, `rm -rf` of
+  200000 files took 30 to 60 % longer with the option than without.
+
+It asks more of the kernel (see [Requirements](#requirements)). When the names cannot be applied,
+the daemon says why in the journal, counts everything as without the option, and `fsward status`
+lists no name. That includes probes turned off by `kernel.ftrace_enabled=0` or
+`/sys/kernel/debug/kprobes/enabled`, which it checks when it starts. **Turning either off while it
+runs stops all counting, without a warning**: restart the service after such a change.
 
 ### Environment
 
