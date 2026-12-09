@@ -94,11 +94,22 @@ pub fn owner(pid: u32) -> Option<(u32, u32)> {
     Some((meta.uid(), meta.gid()))
 }
 
+/// Tells whether a process group is a job (a pipeline, a script) and not the first group of a
+/// session, which holds everything the session leader started without giving it a group.
+///
+/// On a desktop that is the whole session: the shell of the desktop, its panel, its settings
+/// daemons and every program launched from the menu.
+fn is_job(stat: &Stat) -> bool {
+    stat.pgrp != stat.session
+}
+
 /// Returns the process that crossed the threshold and the processes that work with it.
 ///
 /// Those are the processes of the same process group and of the same user, which is what a
 /// pipeline such as `find | xargs rm` is made of. Session leaders (shells, terminals), process 1
 /// and the daemon itself are never part of it, except for the process that crossed the threshold.
+/// A process that sits in the first group of its session is paused alone: that group is the
+/// session, not a job.
 pub fn group(offender: u32, uid: u32) -> Vec<Member> {
     let Some(base) = stat(offender) else {
         return Vec::new();
@@ -107,6 +118,9 @@ pub fn group(offender: u32, uid: u32) -> Vec<Member> {
         pid: offender,
         start_ticks: base.start_ticks,
     }];
+    if !is_job(&base) {
+        return members;
+    }
     let Ok(entries) = fs::read_dir("/proc") else {
         return members;
     };
@@ -141,7 +155,7 @@ pub fn group(offender: u32, uid: u32) -> Vec<Member> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ancestry, comm, parse_stat, stat};
+    use super::{Stat, ancestry, comm, is_job, parse_stat, stat};
 
     #[test]
     fn names_the_programs_that_started_a_process() {
@@ -161,6 +175,18 @@ mod tests {
         assert_eq!(stat.pgrp, 1234);
         assert_eq!(stat.session, 1200);
         assert_eq!(stat.start_ticks, 987_654);
+    }
+
+    #[test]
+    fn tells_a_job_from_the_first_group_of_a_session() {
+        let stat = |pgrp, session| Stat {
+            ppid: 1,
+            pgrp,
+            session,
+            start_ticks: 1,
+        };
+        assert!(is_job(&stat(2000, 1200)));
+        assert!(!is_job(&stat(1200, 1200)));
     }
 
     #[test]
